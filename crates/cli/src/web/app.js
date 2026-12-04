@@ -18,6 +18,7 @@ function notice(message = "") {
 function render() {
   const run = snapshot?.current;
   const saved = snapshot?.workflow;
+  byId("workflow-count").textContent = snapshot?.workflows?.length ?? "—";
   const active = ['running', 'approval', 'correction'].includes(run?.phase);
   const approval = run?.approval;
   byId("plan-button").disabled = !snapshot || active || pendingAction;
@@ -330,19 +331,4 @@ byId("correction-form").addEventListener("submit", (event) => {
 });
 byId("cancel-correction").addEventListener("click", () => correct(null));
 
-const heroVisual = byId("hero-visual");
-if (!window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
-  heroVisual.addEventListener("pointermove", (event) => {
-    if (event.pointerType !== "mouse") return;
-    const rect = heroVisual.getBoundingClientRect();
-    const x = (event.clientX - rect.left) / rect.width - .5;
-    const y = (event.clientY - rect.top) / rect.height - .5;
-    heroVisual.style.setProperty("--tilt-x", (-y * 5).toFixed(2) + "deg");
-    heroVisual.style.setProperty("--tilt-y", (x * 6).toFixed(2) + "deg");
-  });
-  heroVisual.addEventListener("pointerleave", () => {
-    heroVisual.style.setProperty("--tilt-x", "0deg");
-    heroVisual.style.setProperty("--tilt-y", "0deg");
-  });
-}
 poll();

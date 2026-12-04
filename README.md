@@ -50,7 +50,7 @@ Mở URL `http://127.0.0.1:<cổng>/` được in ra. Dashboard tự khởi ch�
 
 1. Để trống **URL form** và nhập: `Gửi yêu cầu hỗ trợ cho Nguyễn An với nội dung "Cần kiểm tra đơn A01".` Chọn **Tạo workflow**.
 2. Xem đích và dữ liệu trên phiếu duyệt, rồi chọn **Duyệt và gửi**. Khi có biên nhận, dashboard lưu workflow.
-3. Trong **Workflow đã lưu**, chọn workflow vừa tạo. Nhập tên và nội dung khác ở **Replay dữ liệu mới**, chọn **Chạy lại workflow**, kiểm tra phiếu duyệt và gửi.
+3. Trong **Workflow đã lưu**, chọn workflow vừa tạo. Nhập tên và nội dung khác ở **Chạy lại workflow**, chọn **Chạy lại workflow**, kiểm tra phiếu duyệt và gửi.
 4. Đối chiếu biên nhận mới và chỉ số **0 lần gọi model** ở mục replay.
 
 Muốn kiểm tra khôi phục, dừng dashboard bằng Ctrl+C, chạy lại lệnh `web` trong cùng thư mục repo, rồi chọn workflow cũ từ thư viện. Thư viện được nạp khi dashboard khởi động; workflow mới tạo ở một tiến trình khác sẽ xuất hiện sau khi khởi động lại.
