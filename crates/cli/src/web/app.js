@@ -30,7 +30,9 @@ function render() {
   byId("reject").disabled = pendingAction;
   byId("activity").hidden = !run;
   byId("activity").classList.toggle("awaiting", Boolean(approval));
+  byId("activity").dataset.phase = run?.phase ?? "idle";
   byId("approval").hidden = !approval;
+  renderProgress(run);
   renderCorrection(run);
 
   if (snapshot) {
@@ -78,6 +80,26 @@ function render() {
   if (byId("run-status").textContent !== message) byId("run-status").textContent = message;
 }
 
+
+function renderProgress(run) {
+  const steps = byId("run-progress").querySelectorAll(".progress-step");
+  const phase = run?.phase;
+  const completed = phase === "verified" ? 3
+    : ["approval", "correction"].includes(phase) ? 1
+    : phase === "running" && run.revision > 0 ? 2
+    : phase === "stopped" && run.revision > 0 ? 1 : 0;
+  const current = phase === "running" ? (run.revision > 0 ? 2 : 0)
+    : ["approval", "correction"].includes(phase) ? 1 : -1;
+  steps.forEach((step, index) => {
+    step.classList.toggle("is-done", index < completed);
+    step.classList.toggle("is-current", index === current);
+  });
+}
+
+function connection(state, label) {
+  byId("connection-status").dataset.state = state;
+  byId("connection-label").textContent = label;
+}
 
 function runDate(id) {
   const timestamp = id.split("-").at(-1);
@@ -218,6 +240,9 @@ async function refresh() {
   const response = await fetch("/api/state", { cache: "no-store" });
   if (!response.ok) throw new Error("Không đọc được trạng thái demo.");
   snapshot = await response.json();
+  const phase = snapshot.current?.phase;
+  connection(["running", "approval", "correction"].includes(phase) ? "running" : "ready",
+    ["running", "approval", "correction"].includes(phase) ? "Đang xử lý" : "Sẵn sàng");
   render();
 }
 
@@ -227,6 +252,7 @@ async function poll() {
       polling = refresh();
       await polling;
     } catch (error) {
+      connection("offline", "Mất kết nối");
       notice(error.message);
     } finally {
       polling = undefined;
@@ -255,6 +281,7 @@ async function send(path, values) {
     try {
       await refresh();
     } catch (error) {
+      connection("offline", "Mất kết nối");
       notice(error.message);
     }
     pendingAction = false;
@@ -302,4 +329,20 @@ byId("correction-form").addEventListener("submit", (event) => {
   correct(Object.fromEntries(new FormData(event.currentTarget)));
 });
 byId("cancel-correction").addEventListener("click", () => correct(null));
+
+const heroVisual = byId("hero-visual");
+if (!window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+  heroVisual.addEventListener("pointermove", (event) => {
+    if (event.pointerType !== "mouse") return;
+    const rect = heroVisual.getBoundingClientRect();
+    const x = (event.clientX - rect.left) / rect.width - .5;
+    const y = (event.clientY - rect.top) / rect.height - .5;
+    heroVisual.style.setProperty("--tilt-x", (-y * 5).toFixed(2) + "deg");
+    heroVisual.style.setProperty("--tilt-y", (x * 6).toFixed(2) + "deg");
+  });
+  heroVisual.addEventListener("pointerleave", () => {
+    heroVisual.style.setProperty("--tilt-x", "0deg");
+    heroVisual.style.setProperty("--tilt-y", "0deg");
+  });
+}
 poll();
