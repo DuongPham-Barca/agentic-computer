@@ -15,7 +15,7 @@ Agentic Computer là bản alpha tự động hóa biểu mẫu theo hướng **
 ## Yêu cầu
 
 - Ubuntu trong WSL, Rust stable với Cargo, Chrome hoặc Chromium bản Linux.
-- Để tạo workflow bằng Qwen local: llama.cpp `llama-server` và file `Qwen3.5-2B-Q4_K_M.gguf`. Bản cài trên máy này nằm trong `.agentic/local/`; script sẽ báo lỗi nếu thiếu runtime hoặc model.
+- Để tạo workflow bằng Qwen local: llama.cpp `llama-server` và file `Qwen3-4B-Instruct-2507-Q4_K_M.gguf`. Bản cài trên máy này nằm trong `.agentic/local/`; script sẽ báo lỗi nếu thiếu runtime hoặc model.
 - Dashboard chỉ lắng nghe trên `127.0.0.1`. Không cần OpenAI API key khi dùng Qwen local.
 
 Chạy các lệnh dưới đây từ **thư mục gốc repo**. Nếu đã cài Chromium ở vị trí khác, sửa `CHROMIUM_BIN` cho đúng.
@@ -140,7 +140,7 @@ cargo test --locked --offline --workspace
 | Hiện tượng | Kiểm tra |
 | --- | --- |
 | `Could not auto detect a chrome executable` | Đặt `CHROMIUM_BIN` tới file Chromium bản Linux hiện có, rồi chạy lại. |
-| Script Qwen báo thiếu runtime hoặc model | Kiểm tra `.agentic/local/llama-runtime-path` (hoặc `llama-runtime-cpu-path`) và `.agentic/local/models/Qwen3.5-2B-Q4_K_M.gguf`. |
+| Script Qwen báo thiếu runtime hoặc model | Kiểm tra `.agentic/local/llama-runtime-path` (hoặc `llama-runtime-cpu-path`) và `.agentic/local/models/Qwen3-4B-Instruct-2507-Q4_K_M.gguf`. |
 | Qwen chưa đọc đủ tên hoặc nội dung | Viết yêu cầu nêu rõ từng trường bắt buộc và giá trị của nó. |
 | Form HTTPS không tải hoặc không hợp lệ | Kiểm tra URL, HTML UTF-8, đích `POST` cùng origin và dòng xác nhận. |
 | `OUTCOME_UNKNOWN` hoặc **Lượt gửi cần đối chiếu** | Kiểm tra biên nhận tại website đích. Cùng dữ liệu đến cùng đích vẫn bị chặn để tránh gửi trùng. |

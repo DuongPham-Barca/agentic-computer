@@ -9,7 +9,7 @@ use url::Url;
 use crate::{Plan, PlanRequest, PlannerError, client, endpoint, planning_input, validate_model};
 
 pub const DEFAULT_LOCAL_BASE_URL: &str = "http://127.0.0.1:8080/v1";
-pub const DEFAULT_LOCAL_MODEL: &str = "qwen3.5-2b";
+pub const DEFAULT_LOCAL_MODEL: &str = "qwen3-4b-instruct-2507";
 
 pub struct LocalPlanner {
     client: Client,
