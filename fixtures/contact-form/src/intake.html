@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Form liên hệ dự án</title>
+  <style>
+    body { margin: 2.5rem auto; padding: 0 1rem; max-width: 34rem; font: 1rem system-ui; }
+    form { display: grid; gap: .6rem; }
+    input, textarea, button { font: inherit; padding: .55rem; }
+    textarea { min-height: 6rem; }
+    button { justify-self: start; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Form liên hệ dự án</h1>
+    <form action="/send" method="post">
+      __FIELDS__
+      <input type="hidden" name="csrf" value="__TOKEN__">
+      <button type="submit">Gửi liên hệ</button>
+    </form>
+  </main>
+</body>
+</html>

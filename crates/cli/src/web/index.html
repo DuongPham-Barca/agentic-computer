@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Agentic Computer · Workflow demo</title>
+  <link rel="stylesheet" href="/app.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="shell topbar-inner">
+      <div class="brand"><span class="brand-icon" aria-hidden="true">›_</span> Agentic Computer</div>
+      <a class="fixture" id="fixture" target="_blank" rel="noopener noreferrer" hidden>Mở form thử nghiệm <span aria-hidden="true">↗</span></a>
+    </div>
+  </header>
+  <main class="shell">
+    <section class="hero" aria-labelledby="page-title">
+      <p class="eyebrow"><span></span> QWEN LOCAL</p>
+      <h1 id="page-title">Tạo workflow.<br><span>Chạy lại khi cần.</span></h1>
+      <p class="intro">Chọn form, nhập yêu cầu bằng tiếng Việt rồi dùng lại workflow với dữ liệu mới.</p>
+    </section>
+
+    <section class="workspace" aria-label="Thao tác workflow">
+      <article class="panel" aria-labelledby="plan-title">
+        <header class="panel-heading">
+          <h2 id="plan-title">Tạo workflow</h2>
+          <span class="pill">Qwen3.5-2B</span>
+        </header>
+        <form id="plan-form">
+          <label for="form-url">URL form <span class="hint">· Bỏ trống để dùng form mẫu</span></label>
+          <input id="form-url" name="url" type="url" maxlength="2048" placeholder="https://example.org/lien-he">
+          <div class="url-confirmation" id="url-confirmation" hidden>
+            <label for="success-text">Dòng xác nhận sau khi gửi</label>
+            <input id="success-text" name="success_text" maxlength="160" placeholder="Ví dụ: Chúng tôi đã nhận yêu cầu của bạn">
+            <p class="hint">Nhập đúng dòng thông báo xuất hiện trên trang kết quả của form.</p>
+          </div>
+          <label for="prompt">Yêu cầu bằng tiếng Việt</label>
+          <textarea id="prompt" name="request" maxlength="4000" rows="4" required placeholder="Gửi yêu cầu hỗ trợ cho Nguyễn An với nội dung &quot;Cần kiểm tra đơn A01&quot;."></textarea>
+          <button class="primary" id="plan-button" type="submit" disabled>Tạo workflow <span aria-hidden="true">↗</span></button>
+        </form>
+      </article>
+
+      <article class="panel replay-panel" aria-labelledby="replay-title">
+        <header class="panel-heading">
+          <h2 id="replay-title">Replay với dữ liệu mới</h2>
+          <span class="pill replay-pill" id="workflow-version">JSON v1</span>
+        </header>
+        <label for="workflow-library">Workflow đã lưu</label>
+        <select id="workflow-library" disabled>
+          <option value="">Chọn workflow</option>
+        </select>
+        <form id="replay-form">
+          <p id="replay-target" class="hint form-target" hidden></p>
+          <fieldset id="replay-fields" disabled>
+            <div class="field-group" id="fixture-fields">
+              <label for="requester">Tên</label>
+              <input id="requester" name="requester" maxlength="100" required placeholder="Trần Minh">
+              <label for="message">Nội dung</label>
+              <textarea id="message" name="message" maxlength="4000" rows="2" required placeholder="Cập nhật địa chỉ nhận đơn B26"></textarea>
+            </div>
+            <div class="field-group" id="external-fields" hidden></div>
+            <button class="secondary" type="submit">Chạy lại workflow <span aria-hidden="true">→</span></button>
+          </fieldset>
+          <p class="hint" id="replay-hint">Có thể chạy lại sau khi lưu workflow đầu tiên.</p>
+        </form>
+      </article>
+
+      <section class="panel activity" id="activity" aria-labelledby="activity-title" hidden>
+        <header class="panel-heading">
+          <h2 id="activity-title">Lượt chạy hiện tại</h2>
+          <span class="pill" id="phase"></span>
+        </header>
+        <p class="status-text" id="run-status" role="status"></p>
+        <form id="correction-form" hidden>
+          <ul id="correction-reasons" class="validation-reasons"></ul>
+          <fieldset id="correction-fields">
+            <div id="correction-inputs" class="field-group"></div>
+            <div class="approval-actions">
+              <button type="submit" class="primary">Xem lại để duyệt</button>
+              <button type="button" class="secondary" id="cancel-correction">Dừng lượt này</button>
+            </div>
+          </fieldset>
+        </form>
+        <div id="approval" hidden>
+          <dl class="approval-details" id="approval-legacy">
+            <div><dt>Tên</dt><dd id="approval-name"></dd></div>
+            <div><dt>Nội dung</dt><dd id="approval-description"></dd></div>
+          </dl>
+          <dl class="approval-details approval-field-list" id="approval-fields" hidden></dl>
+          <details class="approval-hidden" id="approval-technical" hidden>
+            <summary>Trường kỹ thuật gửi cùng biểu mẫu</summary>
+            <dl class="approval-details approval-field-list" id="approval-hidden-fields"></dl>
+          </details>
+          <dl class="approval-details"><div><dt>Đích gửi</dt><dd id="approval-destination"></dd></div></dl>
+          <div class="approval-actions">
+            <button class="primary" id="approve" type="button">Duyệt và gửi</button>
+            <button class="secondary" id="reject" type="button">Từ chối</button>
+          </div>
+        </div>
+      </section>
+    </section>
+
+    <p id="notice" class="notice" role="alert" hidden></p>
+
+    <section class="results" aria-labelledby="results-title">
+      <header class="panel-heading results-heading">
+        <h2 id="results-title">Kết quả đã xác minh</h2>
+        <a class="link" id="download" href="/api/workflow" hidden>Tải workflow JSON <span aria-hidden="true">↓</span></a>
+      </header>
+      <div class="metrics">
+        <article class="metric">
+          <div><h3>Tạo workflow</h3><p class="receipt" id="plan-receipt">Chưa có biên nhận</p></div>
+          <div class="count"><strong id="plan-calls">—</strong><span>lần gọi model</span></div>
+        </article>
+        <article class="metric replay-metric">
+          <div><h3>Replay gần nhất</h3><p class="receipt" id="replay-receipt">Chưa có biên nhận</p></div>
+          <div class="count"><strong id="replay-calls">—</strong><span>lần gọi model</span></div>
+        </article>
+      </div>
+    </section>
+    <section class="panel unresolved" id="unresolved" aria-labelledby="unresolved-title" hidden>
+      <header class="panel-heading"><h2 id="unresolved-title">Lượt gửi cần đối chiếu</h2></header>
+      <p class="hint">Cùng dữ liệu tới cùng đích bị chặn trước khi gửi.</p>
+      <ul id="unresolved-list"></ul>
+    </section>
+  </main>
+</body>
+</html>

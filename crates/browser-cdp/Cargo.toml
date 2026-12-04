@@ -1,0 +1,22 @@
+[package]
+name = "agentic-browser-cdp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+agentic-core.workspace = true
+axum.workspace = true
+chromiumoxide = { version = "0.9", default-features = false }
+futures-util = "0.3"
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "form", "cookies"] }
+serde.workspace = true
+serde_json.workspace = true
+hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"] }
+tempfile = "3"
+thiserror.workspace = true
+tokio.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+agentic-service-fixture.workspace = true

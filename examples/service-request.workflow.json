@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "workflow_id": "service-request",
+  "workflow_version": 1,
+  "fixture": "service_request",
+  "parameters": {
+    "requester": "string",
+    "message": "string"
+  },
+  "steps": [
+    { "type": "navigate" },
+    { "type": "fill", "field": "name", "parameter": "requester" },
+    { "type": "fill", "field": "description", "parameter": "message" },
+    { "type": "submit" },
+    { "type": "wait_for_receipt" }
+  ]
+}
