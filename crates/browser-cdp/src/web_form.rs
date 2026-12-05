@@ -7,7 +7,7 @@ use std::{
 
 use agentic_core::{
     replay::{ApprovalField, ApprovalRequest, Receipt, ReplayBrowser, SubmitResult},
-    web_form::WebField,
+    web_form::{ConfirmationMode, WebField, WebWorkflow},
 };
 use chromiumoxide::{
     cdp::js_protocol::runtime::{CallArgument, CallFunctionOnParams},
@@ -74,19 +74,19 @@ pub fn form_url(raw: &str, local_port: Option<u16>) -> Result<Url, WebFormError>
 }
 
 fn public_ipv4(ip: Ipv4Addr) -> bool {
-    match ip.octets() {
+    !matches!(
+        ip.octets(),
         [0 | 10 | 127 | 224..=255, ..]
-        | [100, 64..=127, ..]
-        | [169, 254, ..]
-        | [172, 16..=31, ..]
-        | [192, 0, 0 | 2, _]
-        | [192, 88, 99, _]
-        | [192, 168, ..]
-        | [198, 18 | 19, ..]
-        | [198, 51, 100, _]
-        | [203, 0, 113, _] => false,
-        _ => true,
-    }
+            | [100, 64..=127, ..]
+            | [169, 254, ..]
+            | [172, 16..=31, ..]
+            | [192, 0, 0 | 2, _]
+            | [192, 88, 99, _]
+            | [192, 168, ..]
+            | [198, 18 | 19, ..]
+            | [198, 51, 100, _]
+            | [203, 0, 113, _]
+    )
 }
 
 pub fn confirmation_text(value: &str) -> Result<String, WebFormError> {
@@ -133,9 +133,18 @@ async fn client(url: &Url) -> Result<Client, WebFormError> {
     Ok(builder.resolve_to_addrs(host, &pinned).build()?)
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct WebFormTarget {
+    pub action: Option<String>,
+    pub form_id: Option<String>,
+    pub confirmation_mode: ConfirmationMode,
+}
+
 #[derive(Deserialize)]
 pub struct InspectedForm {
     pub action: String,
+    #[serde(default)]
+    pub form_id: Option<String>,
     pub fields: Vec<WebField>,
     existing_confirmation: bool,
 }
@@ -166,6 +175,7 @@ pub struct WebFormSession {
     source: String,
     form: InspectedForm,
     success_text: String,
+    target: WebFormTarget,
     id: String,
     values: BTreeMap<String, String>,
     pending: Option<ApprovalRequest>,
@@ -176,6 +186,16 @@ impl WebFormSession {
     pub async fn open(
         url: Url,
         success_text: String,
+        id: String,
+        options: BrowserOptions,
+    ) -> Result<Self, WebFormError> {
+        Self::open_with_target(url, success_text, WebFormTarget::default(), id, options).await
+    }
+
+    pub async fn open_with_target(
+        url: Url,
+        success_text: String,
+        target: WebFormTarget,
         id: String,
         options: BrowserOptions,
     ) -> Result<Self, WebFormError> {
@@ -192,6 +212,7 @@ impl WebFormSession {
             &url,
             Value::Null,
             &success_text,
+            &target,
         )
         .await;
         let form = match form {
@@ -201,6 +222,11 @@ impl WebFormSession {
                 return Err(result.err().unwrap_or(WebFormError::Confirmation));
             }
         };
+        let resolved_target = WebFormTarget {
+            action: Some(form.action.clone()),
+            form_id: form.form_id.clone(),
+            confirmation_mode: target.confirmation_mode,
+        };
         Ok(Self {
             client,
             parser,
@@ -208,6 +234,7 @@ impl WebFormSession {
             source,
             form,
             success_text,
+            target: resolved_target,
             id,
             values: BTreeMap::new(),
             pending: None,
@@ -223,11 +250,15 @@ impl WebFormSession {
         &self.form.action
     }
 
-    pub fn require_contract(
-        &self,
-        workflow: &agentic_core::web_form::WebWorkflow,
-    ) -> Result<(), WebFormError> {
-        if self.form.action != workflow.action || self.form.fields != workflow.fields {
+    pub fn form_id(&self) -> Option<&str> {
+        self.form.form_id.as_deref()
+    }
+
+    pub fn require_contract(&self, workflow: &WebWorkflow) -> Result<(), WebFormError> {
+        if self.form.action != workflow.action
+            || self.form.form_id != workflow.form_id
+            || self.form.fields != workflow.fields
+        {
             return Err(WebFormError::ContractChanged);
         }
         Ok(())
@@ -308,15 +339,22 @@ async fn inspect<T: DeserializeOwned>(
     url: &Url,
     values: Value,
     success_text: &str,
+    target: &WebFormTarget,
 ) -> Result<T, WebFormError> {
     let mut call =
         CallFunctionOnParams::builder().function_declaration(include_str!("web_form.js"));
+    let options = json!({
+        "match_mode": target.confirmation_mode.as_str(),
+        "target_action": target.action,
+        "target_form_id": target.form_id,
+    });
     for value in [
         json!(mode),
         json!(source),
         json!(url.as_str()),
         values,
         json!(success_text),
+        options,
     ] {
         call = call.argument(CallArgument::builder().value(value).build());
     }
@@ -352,6 +390,7 @@ impl ReplayBrowser for WebFormSession {
             &self.url,
             json!(self.values),
             &self.success_text,
+            &self.target,
         )
         .await?;
         if fields
@@ -410,6 +449,7 @@ impl ReplayBrowser for WebFormSession {
             &url,
             Value::Null,
             &self.success_text,
+            &self.target,
         )
         .await?;
         if status.is_success() && outcome.confirmed && outcome.reasons.is_empty() {

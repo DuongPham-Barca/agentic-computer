@@ -6,7 +6,10 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use url::Url;
 
-use crate::{Plan, PlanRequest, PlannerError, client, endpoint, planning_input, validate_model};
+use crate::{
+    LlmPlanner, Plan, PlanRequest, PlanResponse, PlannerError, TokenUsage, client, endpoint,
+    planning_input, validate_model, web_form_schema,
+};
 
 pub const DEFAULT_LOCAL_BASE_URL: &str = "http://127.0.0.1:8080/v1";
 pub const DEFAULT_LOCAL_MODEL: &str = "qwen3-4b-instruct-2507";
@@ -52,31 +55,10 @@ impl LocalPlanner {
         prompt: &str,
         fields: &[WebField],
     ) -> Result<PlanRequest<BTreeMap<String, String>>, PlannerError> {
-        if prompt.trim().is_empty() || prompt.chars().count() > 4_000 {
-            return Err(PlannerError::InvalidRequest);
-        }
-        let properties = fields
-            .iter()
-            .map(|field| (&field.name, json!({ "type": "string" })))
-            .collect::<BTreeMap<_, _>>();
-        let required: Vec<_> = fields.iter().map(|field| &field.name).collect();
-        let schema = json!({
-            "type": "object",
-            "properties": {
-                "status": { "type": "string", "enum": ["ready", "unsupported"] },
-                "values": {
-                    "type": "object",
-                    "properties": properties,
-                    "required": required,
-                    "additionalProperties": false
-                }
-            },
-            "required": ["status", "values"],
-            "additionalProperties": false
-        });
+        let (input, schema) = web_form_schema(prompt, fields)?;
         self.request(
             include_str!("web_instructions.txt"),
-            json!({ "request": prompt, "fields": fields }),
+            input,
             schema,
             parse_web,
         )
@@ -87,7 +69,7 @@ impl LocalPlanner {
         instructions: &str,
         input: Value,
         schema: Value,
-        parse: fn(Value) -> Result<T, PlannerError>,
+        parse: fn(Value) -> Result<PlanResponse<T>, PlannerError>,
     ) -> Result<PlanRequest<T>, PlannerError> {
         let body = json!({
             "model": self.model,
@@ -117,9 +99,36 @@ impl LocalPlanner {
     }
 }
 
-fn structured_content<T: serde::de::DeserializeOwned>(body: Value) -> Result<T, PlannerError> {
+impl LlmPlanner for LocalPlanner {
+    fn prepare_service_request(
+        &self,
+        prompt: &str,
+        observation: &DomObservation,
+    ) -> Result<PlanRequest<Plan>, PlannerError> {
+        self.prepare(prompt, observation)
+    }
+
+    fn prepare_web_form(
+        &self,
+        prompt: &str,
+        fields: &[WebField],
+    ) -> Result<PlanRequest<BTreeMap<String, String>>, PlannerError> {
+        self.prepare_web(prompt, fields)
+    }
+}
+
+fn structured_content<T: serde::de::DeserializeOwned>(
+    body: Value,
+) -> Result<(T, TokenUsage), PlannerError> {
     let response: ChatResponse =
         serde_json::from_value(body).map_err(|_| PlannerError::InvalidResponse)?;
+    let usage = response
+        .usage
+        .map(|usage| TokenUsage {
+            input_tokens: usage.prompt_tokens,
+            output_tokens: usage.completion_tokens,
+        })
+        .unwrap_or_default();
     let [choice] = response.choices.as_slice() else {
         return Err(PlannerError::InvalidResponse);
     };
@@ -134,32 +143,39 @@ fn structured_content<T: serde::de::DeserializeOwned>(body: Value) -> Result<T, 
         .content
         .as_deref()
         .ok_or(PlannerError::InvalidResponse)?;
-    serde_json::from_str(content).map_err(|_| PlannerError::InvalidResponse)
+    let parsed = serde_json::from_str(content).map_err(|_| PlannerError::InvalidResponse)?;
+    Ok((parsed, usage))
 }
 
-fn parse(body: Value) -> Result<Plan, PlannerError> {
-    let form: ParsedRequest = structured_content(body)?;
+fn parse(body: Value) -> Result<PlanResponse<Plan>, PlannerError> {
+    let (form, usage): (ParsedRequest, TokenUsage) = structured_content(body)?;
     if matches!(form.status, Status::Unsupported)
         || form.requester.trim().is_empty()
         || form.message.trim().is_empty()
     {
         return Err(PlannerError::Unsupported);
     }
-    Ok(Plan {
-        workflow: Workflow::service_request(),
-        values: BTreeMap::from([
-            ("requester".to_owned(), form.requester),
-            ("message".to_owned(), form.message),
-        ]),
+    Ok(PlanResponse {
+        data: Plan {
+            workflow: Workflow::service_request(),
+            values: BTreeMap::from([
+                ("requester".to_owned(), form.requester),
+                ("message".to_owned(), form.message),
+            ]),
+        },
+        usage,
     })
 }
 
-fn parse_web(body: Value) -> Result<BTreeMap<String, String>, PlannerError> {
-    let form: ParsedWeb = structured_content(body)?;
+fn parse_web(body: Value) -> Result<PlanResponse<BTreeMap<String, String>>, PlannerError> {
+    let (form, usage): (ParsedWeb, TokenUsage) = structured_content(body)?;
     if matches!(form.status, Status::Unsupported) {
         return Err(PlannerError::Unsupported);
     }
-    Ok(form.values)
+    Ok(PlanResponse {
+        data: form.values,
+        usage,
+    })
 }
 
 #[derive(Deserialize)]
@@ -172,6 +188,16 @@ struct ParsedWeb {
 #[derive(Deserialize)]
 struct ChatResponse {
     choices: Vec<ChatChoice>,
+    #[serde(default)]
+    usage: Option<ChatUsage>,
+}
+
+#[derive(Deserialize)]
+struct ChatUsage {
+    #[serde(default)]
+    prompt_tokens: u64,
+    #[serde(default)]
+    completion_tokens: u64,
 }
 
 #[derive(Deserialize)]
@@ -211,5 +237,33 @@ mod tests {
             LocalPlanner::new("https://example.com/v1", DEFAULT_LOCAL_MODEL.to_owned()),
             Err(PlannerError::InvalidLocalUrl)
         ));
+    }
+
+    #[test]
+    fn local_parser_extracts_token_usage_for_service_and_web_responses() {
+        let body = json!({
+            "choices": [{
+                "finish_reason": "stop",
+                "message": {
+                    "content": "{\"status\":\"ready\",\"values\":{\"email\":\"a@example.com\"}}"
+                }
+            }],
+            "usage": {
+                "prompt_tokens": 120,
+                "completion_tokens": 28
+            }
+        });
+        let parsed = parse_web(body).unwrap();
+        assert_eq!(
+            parsed.data.get("email").map(String::as_str),
+            Some("a@example.com")
+        );
+        assert_eq!(
+            parsed.usage,
+            TokenUsage {
+                input_tokens: 120,
+                output_tokens: 28,
+            }
+        );
     }
 }

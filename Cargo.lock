@@ -27,13 +27,13 @@ version = "0.1.0-alpha.1"
 dependencies = [
  "agentic-browser-cdp",
  "agentic-core",
+ "agentic-engine",
  "agentic-planner",
  "agentic-service-fixture",
  "axum",
  "clap",
  "serde",
  "serde_json",
- "sha2",
  "tempfile",
  "tokio",
  "url",
@@ -55,8 +55,25 @@ name = "agentic-core"
 version = "0.1.0-alpha.1"
 dependencies = [
  "serde",
+ "serde_json",
  "thiserror",
  "tokio",
+]
+
+[[package]]
+name = "agentic-engine"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "agentic-core",
+ "agentic-planner",
+ "axum",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "url",
 ]
 
 [[package]]

@@ -1,37 +1,27 @@
 use std::{
-    fs::{self, File, OpenOptions},
     future::{self, Future},
-    io::{self, Write},
+    io,
     path::{Path, PathBuf},
-    process,
-    time::{SystemTime, UNIX_EPOCH},
+    sync::Mutex,
 };
 
 use agentic_browser_cdp::BrowserSession;
 use agentic_core::{
     replay::{
-        ApprovalDecision, ApprovalRequest, ReplayBrowser, ReplayEvent, ReplayInput, ReplayOptions,
-        ReplayReport, replay,
+        ApprovalDecision, ApprovalRequest, ReplayBrowser, ReplayError, ReplayInput, ReplayOptions,
+        ReplayReport,
     },
     workflow::BoundWorkflow,
 };
+use agentic_engine::{
+    audit::RunSession,
+    journal::{DUPLICATE, Journal, Reservation},
+};
+use agentic_planner::TokenUsage;
 use serde::Serialize;
-use serde_json::json;
 use tokio::sync::oneshot;
 
-pub(crate) struct Run {
-    id: String,
-    audit_path: PathBuf,
-    audit: File,
-    model_calls: u8,
-}
-
-#[derive(Serialize)]
-struct AuditLine<'a, T> {
-    run_id: &'a str,
-    #[serde(flatten)]
-    event: T,
-}
+pub(crate) struct Run(RunSession);
 
 #[derive(Serialize)]
 struct Output<'a> {
@@ -45,63 +35,35 @@ struct Output<'a> {
 
 impl Run {
     pub(crate) fn open(path: Option<PathBuf>) -> io::Result<Self> {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(io::Error::other)?
-            .as_nanos();
-        let id = format!("{}-{nanos}", process::id());
-        let audit_path =
-            path.unwrap_or_else(|| PathBuf::from(".agentic/runs").join(format!("{id}.jsonl")));
-        if let Some(parent) = audit_path
-            .parent()
-            .filter(|path| !path.as_os_str().is_empty())
-        {
-            fs::create_dir_all(parent)?;
-        }
-        let audit = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&audit_path)?;
-        Ok(Self {
-            id,
-            audit_path,
-            audit,
-            model_calls: 0,
-        })
+        Ok(Self(RunSession::open(path)?))
+    }
+
+    pub(crate) fn inner_mut(&mut self) -> &mut RunSession {
+        &mut self.0
     }
 
     pub(crate) fn event(&mut self, event: impl Serialize) -> io::Result<()> {
-        serde_json::to_writer(
-            &mut self.audit,
-            &AuditLine {
-                run_id: &self.id,
-                event,
-            },
-        )?;
-        writeln!(self.audit)?;
-        self.audit.flush()
+        self.0.event(event)
     }
 
     pub(crate) fn model_request(&mut self) -> io::Result<()> {
-        let calls = self.model_calls + 1;
-        self.event(json!({ "state": "MODEL_REQUEST", "model_calls": calls }))?;
-        self.model_calls = calls;
-        Ok(())
+        self.0.model_request()
+    }
+
+    pub(crate) fn record_usage(&mut self, usage: TokenUsage) -> io::Result<()> {
+        self.0.record_usage(usage)
     }
 
     pub(crate) fn stopped(&mut self, code: &'static str) -> io::Result<()> {
-        self.event(ReplayEvent::Stopped {
-            code,
-            model_calls: self.model_calls,
-        })
+        self.0.stopped(code)
     }
 
     pub(crate) fn id(&self) -> &str {
-        &self.id
+        self.0.id()
     }
 
     pub(crate) fn model_calls(&self) -> u8 {
-        self.model_calls
+        self.0.model_calls()
     }
 
     pub(crate) async fn execute(
@@ -109,9 +71,64 @@ impl Run {
         workflow: &BoundWorkflow,
         browser: &mut BrowserSession,
         options: ReplayOptions,
-    ) -> Result<ReplayReport, agentic_core::replay::ReplayError> {
+    ) -> Result<ReplayReport, ReplayError> {
         self.execute_with_approval(workflow, browser, options, console_approval, cancellation())
             .await
+    }
+
+    pub(crate) async fn execute_with_journal<'w>(
+        &mut self,
+        workflow: impl Into<ReplayInput<'w>>,
+        browser: &mut impl ReplayBrowser,
+        options: ReplayOptions,
+        journal: &Journal,
+    ) -> Result<ReplayReport, ReplayError> {
+        let run_id = self.0.id().to_owned();
+        let reserved: Mutex<Option<Reservation>> = Mutex::new(None);
+        let run_id_ref = run_id.as_str();
+        let reserved_ref = &reserved;
+        let result = self
+            .0
+            .execute_with_approval(
+                workflow,
+                browser,
+                options,
+                |request| async move {
+                    // Release any invalidated reservation from an earlier loop iteration.
+                    if let Some(entry) = reserved_ref.lock().expect("journal mutex").take() {
+                        journal.finish(entry, false)?;
+                    }
+                    if journal.contains(&request)? {
+                        return Err(io::Error::other(DUPLICATE));
+                    }
+                    let decision = console_approval(request.clone()).await?;
+                    if decision == ApprovalDecision::Approve {
+                        let reservation =
+                            journal.reserve(&request, run_id_ref).map_err(|error| {
+                                if error.kind() == io::ErrorKind::AlreadyExists {
+                                    io::Error::other(DUPLICATE)
+                                } else {
+                                    error
+                                }
+                            })?;
+                        *reserved_ref.lock().expect("journal mutex") = Some(reservation);
+                    }
+                    Ok(decision)
+                },
+                cancellation(),
+                || {
+                    eprintln!("Biểu mẫu đã thay đổi. Hãy kiểm tra và duyệt lại.");
+                },
+            )
+            .await;
+
+        let unknown = matches!(result, Err(ReplayError::OutcomeUnknown));
+        if let Some(entry) = reserved.lock().expect("journal mutex").take()
+            && let Err(error) = journal.finish(entry, unknown)
+        {
+            eprintln!("Không cập nhật được sổ gửi: {error}");
+        }
+        result
     }
 
     pub(crate) async fn execute_with_approval<
@@ -124,27 +141,12 @@ impl Run {
         options: ReplayOptions,
         approve: impl FnMut(ApprovalRequest) -> A,
         cancel: impl Future<Output = ()>,
-    ) -> Result<ReplayReport, agentic_core::replay::ReplayError> {
-        let model_calls = self.model_calls;
-        let mut report = replay(workflow, browser, approve, options, cancel, |event| {
-            let event = match event {
-                ReplayEvent::ApprovalInvalidated => {
-                    eprintln!("Biểu mẫu đã thay đổi. Hãy kiểm tra và duyệt lại.");
-                    event
-                }
-                ReplayEvent::Completed { receipt_id, .. } => ReplayEvent::Completed {
-                    receipt_id,
-                    model_calls,
-                },
-                ReplayEvent::Stopped { code, .. } => ReplayEvent::Stopped { code, model_calls },
-                other => other,
-            };
-            self.event(event)
-        })
-        .await?;
-        report.model_calls = model_calls;
-        report.llm_calls = model_calls;
-        Ok(report)
+    ) -> Result<ReplayReport, ReplayError> {
+        self.0
+            .execute_with_approval(workflow, browser, options, approve, cancel, || {
+                eprintln!("Biểu mẫu đã thay đổi. Hãy kiểm tra và duyệt lại.");
+            })
+            .await
     }
 
     pub(crate) fn print(
@@ -155,8 +157,8 @@ impl Run {
         println!(
             "{}",
             serde_json::to_string_pretty(&Output {
-                run_id: &self.id,
-                audit_path: &self.audit_path,
+                run_id: self.0.id(),
+                audit_path: self.0.audit_path(),
                 workflow_path,
                 report,
             })?

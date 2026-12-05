@@ -13,54 +13,59 @@ use url::Url;
 
 const SUFFIX: &str = ".json";
 
-pub(super) const DUPLICATE: &str =
+pub const DEFAULT_JOURNAL_DIR: &str = ".agentic/web/pending-submissions";
+
+pub const DUPLICATE: &str =
     "Trùng dữ liệu với lượt chưa xác minh trước đó. Hãy đối chiếu bên website trước khi gửi lại.";
 
-pub(super) struct Journal {
+pub struct Journal {
     directory: PathBuf,
 }
 
-#[derive(Deserialize, Serialize)]
-pub(super) struct Submission {
-    pub(super) run_id: String,
-    origin: String,
-    status: Status,
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct Submission {
+    #[serde(default)]
+    pub id: String,
+    pub run_id: String,
+    pub origin: String,
+    pub status: Status,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-enum Status {
+pub enum Status {
     Pending,
     OutcomeUnknown,
 }
 
-pub(super) struct Reservation {
+pub struct Reservation {
     path: PathBuf,
     record: Submission,
 }
 
 impl Journal {
-    pub(super) fn open(directory: PathBuf) -> io::Result<Self> {
+    pub fn open(directory: PathBuf) -> io::Result<Self> {
         fs::create_dir_all(&directory)?;
         sync_directory(directory.parent().unwrap_or(Path::new(".")))?;
         Ok(Self { directory })
     }
 
-    pub(super) fn contains(&self, request: &ApprovalRequest) -> io::Result<bool> {
+    pub fn open_default() -> io::Result<Self> {
+        Self::open(PathBuf::from(DEFAULT_JOURNAL_DIR))
+    }
+
+    pub fn contains(&self, request: &ApprovalRequest) -> io::Result<bool> {
         self.path(request)?.try_exists()
     }
 
-    pub(super) fn reserve(
-        &self,
-        request: &ApprovalRequest,
-        run_id: &str,
-    ) -> io::Result<Reservation> {
-        let path = self.path(request)?;
+    pub fn reserve(&self, request: &ApprovalRequest, run_id: &str) -> io::Result<Reservation> {
+        let (id, path) = self.id_and_path(request)?;
         let origin = Url::parse(&request.destination)
             .map_err(io::Error::other)?
             .origin()
             .ascii_serialization();
         let record = Submission {
+            id,
             run_id: run_id.to_owned(),
             origin,
             status: Status::Pending,
@@ -72,7 +77,7 @@ impl Journal {
         Ok(Reservation { path, record })
     }
 
-    pub(super) fn finish(&self, mut entry: Reservation, unknown: bool) -> io::Result<()> {
+    pub fn finish(&self, mut entry: Reservation, unknown: bool) -> io::Result<()> {
         if unknown {
             entry.record.status = Status::OutcomeUnknown;
             self.stage(&entry.record)?
@@ -84,29 +89,60 @@ impl Journal {
         sync_directory(&self.directory)
     }
 
-    pub(super) fn list(&self, active: Option<&Reservation>) -> io::Result<Vec<Submission>> {
+    pub fn list(&self, active: Option<&Reservation>) -> io::Result<Vec<Submission>> {
         let mut records = Vec::new();
         for entry in fs::read_dir(&self.directory)? {
             let entry = entry?;
             let path = entry.path();
-            if path.extension().and_then(|extension| extension.to_str()) != Some("json")
-                || active.is_some_and(|record| record.path == path)
-            {
+            let Some(stem) = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .and_then(|name| name.strip_suffix(SUFFIX))
+                .filter(|id| valid_submission_id(id))
+            else {
+                continue;
+            };
+            if active.is_some_and(|record| record.path == path) {
                 continue;
             }
-            // Another dashboard process may finish a request between listing and opening it.
-            let file = match File::open(path) {
+            // Another process may finish a request between listing and opening it.
+            let file = match File::open(&path) {
                 Ok(file) => file,
                 Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
                 Err(error) => return Err(error),
             };
-            records.push(serde_json::from_reader::<_, Submission>(file)?);
+            let mut submission: Submission = serde_json::from_reader(file)?;
+            if submission.id.is_empty() {
+                submission.id = stem.to_owned();
+            }
+            records.push(submission);
         }
         records.sort_by(|left, right| right.run_id.cmp(&left.run_id));
         Ok(records)
     }
 
-    fn path(&self, request: &ApprovalRequest) -> io::Result<PathBuf> {
+    /// Explicitly release a pending or `OUTCOME_UNKNOWN` journal lock after the user has
+    /// verified the outcome on the target website. Returns the reconciled metadata so the
+    /// caller can write an audit record.
+    pub fn reconcile(&self, id: &str) -> io::Result<Submission> {
+        if !valid_submission_id(id) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Mã lượt gửi cần đối chiếu không hợp lệ.",
+            ));
+        }
+        let path = self.directory.join(format!("{id}{SUFFIX}"));
+        let file = File::open(&path)?;
+        let mut submission: Submission = serde_json::from_reader(file)?;
+        if submission.id.is_empty() {
+            submission.id = id.to_owned();
+        }
+        fs::remove_file(&path)?;
+        sync_directory(&self.directory)?;
+        Ok(submission)
+    }
+
+    fn id_and_path(&self, request: &ApprovalRequest) -> io::Result<(String, PathBuf)> {
         let fields: BTreeMap<&str, &str> = if request.fields.is_empty() {
             BTreeMap::from([
                 ("name", request.name.as_str()),
@@ -121,8 +157,13 @@ impl Journal {
                 .collect()
         };
         let input = serde_json::to_vec(&(&request.destination, fields))?;
-        let fingerprint = Sha256::digest(input);
-        Ok(self.directory.join(format!("{fingerprint:x}{SUFFIX}")))
+        let id = format!("{:x}", Sha256::digest(input));
+        let path = self.directory.join(format!("{id}{SUFFIX}"));
+        Ok((id, path))
+    }
+
+    fn path(&self, request: &ApprovalRequest) -> io::Result<PathBuf> {
+        Ok(self.id_and_path(request)?.1)
     }
 
     fn stage(&self, record: &Submission) -> io::Result<NamedTempFile> {
@@ -131,6 +172,13 @@ impl Journal {
         staged.as_file().sync_all()?;
         Ok(staged)
     }
+}
+
+fn valid_submission_id(id: &str) -> bool {
+    id.len() == 64
+        && id
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 #[cfg(unix)]
@@ -172,7 +220,7 @@ mod tests {
     }
 
     #[test]
-    fn pending_and_unknown_reservations_survive_opening_the_journal_again() {
+    fn pending_and_unknown_reservations_survive_reopen_and_can_be_reconciled() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("journal");
         let original = approval("Test payload", "first token");
@@ -197,16 +245,26 @@ mod tests {
 
         journal.finish(reserved, true).unwrap();
         let reopened = Journal::open(path).unwrap();
-        assert!(matches!(
-            reopened.list(None).unwrap().as_slice(),
-            [Submission {
-                status: Status::OutcomeUnknown,
-                ..
-            }]
-        ));
+        let unresolved = reopened.list(None).unwrap();
+        assert_eq!(unresolved.len(), 1);
+        assert_eq!(unresolved[0].status, Status::OutcomeUnknown);
+        assert_eq!(unresolved[0].id.len(), 64);
         assert!(reopened.contains(&duplicate).unwrap());
         let json = fs::read_to_string(reopened.path(&original).unwrap()).unwrap();
         assert!(!json.contains("Test payload") && !json.contains("first token"));
+
+        // Invalid IDs (path traversal) must be rejected.
+        assert!(matches!(
+            reopened.reconcile("../etc/passwd"),
+            Err(error) if error.kind() == io::ErrorKind::InvalidInput
+        ));
+
+        // Explicit reconciliation releases the lock and returns the metadata.
+        let reconciled = reopened.reconcile(&unresolved[0].id).unwrap();
+        assert_eq!(reconciled.run_id, "1-100");
+        assert_eq!(reconciled.status, Status::OutcomeUnknown);
+        assert!(!reopened.contains(&duplicate).unwrap());
+        assert!(reopened.list(None).unwrap().is_empty());
 
         let successful = reopened.reserve(&different, "3-100").unwrap();
         reopened.finish(successful, false).unwrap();

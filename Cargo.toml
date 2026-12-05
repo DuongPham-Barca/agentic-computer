@@ -3,6 +3,7 @@ members = [
     "crates/browser-cdp",
     "crates/cli",
     "crates/core",
+    "crates/engine",
     "crates/planner",
     "fixtures/service-request",
     "fixtures/contact-form",
@@ -17,6 +18,7 @@ license = "MIT"
 [workspace.dependencies]
 agentic-browser-cdp = { path = "crates/browser-cdp" }
 agentic-core = { path = "crates/core" }
+agentic-engine = { path = "crates/engine" }
 agentic-planner = { path = "crates/planner" }
 agentic-service-fixture = { path = "fixtures/service-request" }
 axum = "0.8"

@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  lint-and-unit:
+    name: Format, Clippy & Core/Engine Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Run Clippy
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Run Core, Planner & Engine tests
+        run: cargo test --locked -p agentic-core -p agentic-planner -p agentic-engine
+
+  browser-e2e:
+    name: Browser CDP & CLI E2E (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Locate Chromium/Chrome
+        run: |
+          CHROME=$(which google-chrome || which chromium-browser || which chromium)
+          echo "CHROMIUM_BIN=$CHROME" >> "$GITHUB_ENV"
+      - name: Run full workspace tests
+        run: cargo test --locked --workspace
+
+  windows-check:
+    name: Windows x64 Build & Core Tests
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build workspace and run non-browser tests
+        run: |
+          cargo check --locked --workspace --tests
+          cargo test --locked -p agentic-core -p agentic-planner -p agentic-engine

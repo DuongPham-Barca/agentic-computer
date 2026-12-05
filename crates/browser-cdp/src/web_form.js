@@ -1,9 +1,16 @@
-function inspectWebForm(mode, html, url, input, successText) {
+function inspectWebForm(mode, html, url, input, successText, options) {
+  const opts = options || {};
+  const matchMode = opts.match_mode === "contains" ? "contains" : "exact";
   const document = new DOMParser().parseFromString(html, "text/html");
   const clean = value => value.replace(/\s+/g, " ").trim();
   const confirmed = () => [...document.querySelectorAll("h1,h2,h3,p,div,span,section,article,strong,li,output")]
-    .some(node => !node.closest("form,template,script,style,textarea,[hidden],[aria-hidden=true]") &&
-      clean(node.textContent) === successText);
+    .some(node => {
+      if (node.closest("form,template,script,style,textarea,[hidden],[aria-hidden=true]")) {
+        return false;
+      }
+      const text = clean(node.textContent);
+      return matchMode === "contains" ? text.includes(successText) : text === successText;
+    });
   if (mode === "receipt") {
     const messages = [...document.querySelectorAll(
       '[data-type="error-message-value"],[data-validation-error],.field-validation-error'
@@ -21,22 +28,70 @@ function inspectWebForm(mode, html, url, input, successText) {
     return { confirmed: confirmed(), reasons: [...new Set(reasons)].slice(0, 8) };
   }
 
-  const forms = [...document.forms].filter(form => form.method === "post");
-  if (forms.length !== 1) throw new Error("Trang phải có đúng một biểu mẫu POST.");
-  const form = forms[0];
+  const pageOrigin = new URL(url).origin;
   const base = document.querySelector("base[href]");
-  const action = new URL(form.getAttribute("action") || url, base ? new URL(base.getAttribute("href"), url) : url);
-  if (form.enctype !== "application/x-www-form-urlencoded" ||
-      !["", "_self"].includes(form.target) ||
-      action.origin !== new URL(url).origin ||
-      action.username || action.password || action.hash) {
+  const baseUrl = base ? new URL(base.getAttribute("href"), url) : url;
+  const resolveAction = form => new URL(form.getAttribute("action") || url, baseUrl);
+  const supported = new Set([
+    "text", "email", "tel", "url", "number", "date", "textarea", "select", "checkbox", "radio"
+  ]);
+
+  const formInfo = form => {
+    const action = resolveAction(form);
+    const id = form.id ? form.id.trim() : "";
+    const validTarget = form.enctype === "application/x-www-form-urlencoded" &&
+      ["", "_self"].includes(form.target) &&
+      action.origin === pageOrigin &&
+      !action.username && !action.password && !action.hash;
+    const hasEditable = [...form.elements].some(element => {
+      const tag = element.localName;
+      if (element.matches(":disabled") || tag === "fieldset" || tag === "output") return false;
+      const kind = tag === "input" ? element.type : tag;
+      return supported.has(kind) && Boolean(element.name) &&
+        !element.closest("[hidden],[aria-hidden=true]");
+    });
+    return { form, action, id: id || null, validTarget, hasEditable };
+  };
+
+  const postForms = [...document.forms]
+    .filter(form => form.method === "post")
+    .map(formInfo);
+
+  if (!postForms.length) {
+    throw new Error("Trang phải có ít nhất một biểu mẫu POST.");
+  }
+
+  let selected = null;
+  if (opts.target_action || opts.target_form_id) {
+    const matches = postForms.filter(candidate =>
+      (!opts.target_action || candidate.action.href === opts.target_action) &&
+      (!opts.target_form_id || candidate.id === opts.target_form_id)
+    );
+    if (matches.length !== 1) {
+      throw new Error("Biểu mẫu mục tiêu không tồn tại hoặc bị trùng trên trang.");
+    }
+    selected = matches[0];
+  } else if (postForms.length === 1) {
+    selected = postForms[0];
+  } else {
+    const candidates = postForms.filter(candidate => candidate.validTarget && candidate.hasEditable);
+    if (candidates.length !== 1) {
+      throw new Error("Trang có nhiều biểu mẫu POST; cần chỉ định đích action hoặc id của biểu mẫu.");
+    }
+    selected = candidates[0];
+  }
+
+  const { form, action, id: formId, validTarget } = selected;
+  if (!validTarget) {
     throw new Error("Chỉ hỗ trợ form HTML POST về cùng origin.");
   }
-  const supported = new Set(["text", "email", "tel", "url", "number", "date", "textarea", "select"]);
+
   const fields = [];
   const labels = new Map();
   const keys = new Set();
   const technical = new Set();
+  const radioGroups = new Map();
+
   for (const element of form.elements) {
     const tag = element.localName;
     if (element.matches(":disabled") || tag === "fieldset" || tag === "output") continue;
@@ -49,7 +104,39 @@ function inspectWebForm(mode, html, url, input, successText) {
     }
     const name = element.name;
     if (!name && kind === "hidden") continue;
-    if (!name || !/^[A-Za-z0-9_.\[\]-]{1,100}$/.test(name) || keys.has(name)) {
+    if (!name || !/^[A-Za-z0-9_.\[\]-]{1,100}$/.test(name)) {
+      throw new Error("Tên trường bị thiếu, trùng hoặc không được hỗ trợ.");
+    }
+    if (kind === "radio") {
+      if (element.readOnly || element.closest("[hidden],[aria-hidden=true]")) {
+        throw new Error("Form có trường không được hỗ trợ: " + name);
+      }
+      if (keys.has(name) && !radioGroups.has(name)) {
+        throw new Error("Tên trường bị thiếu, trùng hoặc không được hỗ trợ.");
+      }
+      keys.add(name);
+      const value = element.value;
+      if (!value || value.length > 120) {
+        throw new Error("Danh sách lựa chọn không được hỗ trợ.");
+      }
+      let group = radioGroups.get(name);
+      if (!group) {
+        const legend = element.closest("fieldset")?.querySelector("legend")?.textContent || "";
+        const label = clean(legend || element.getAttribute("aria-label") || name).slice(0, 120);
+        group = { name, label, required: false, choices: [], elements: [] };
+        radioGroups.set(name, group);
+        labels.set(name, label);
+      }
+      if (group.choices.includes(value) || group.choices.length >= 256) {
+        throw new Error("Danh sách lựa chọn không được hỗ trợ.");
+      }
+      group.required = group.required || element.required;
+      group.choices.push(value);
+      group.elements.push(element);
+      continue;
+    }
+
+    if (keys.has(name)) {
       throw new Error("Tên trường bị thiếu, trùng hoặc không được hỗ trợ.");
     }
     keys.add(name);
@@ -75,6 +162,16 @@ function inspectWebForm(mode, html, url, input, successText) {
     labels.set(name, label);
     if (mode === "payload") {
       const value = Object.hasOwn(input, name) ? input[name] : undefined;
+      if (kind === "checkbox") {
+        if (value !== "true" && value !== "false") {
+          throw new Error("Dữ liệu không hợp lệ cho trường " + label);
+        }
+        element.checked = value === "true";
+        if (!element.checkValidity()) {
+          throw new Error("Dữ liệu không hợp lệ cho trường " + label);
+        }
+        continue;
+      }
       if (typeof value !== "string" || (kind === "select" && !choices.includes(value))) {
         throw new Error("Dữ liệu không hợp lệ cho trường " + label);
       }
@@ -85,12 +182,42 @@ function inspectWebForm(mode, html, url, input, successText) {
       }
     }
   }
-  if (!fields.length || fields.length > 12 || keys.size > 36) {
-    throw new Error("Biểu mẫu cần có từ 1 đến 12 trường nhập liệu.");
+
+  for (const group of radioGroups.values()) {
+    fields.push({
+      name: group.name,
+      label: group.label,
+      kind: "radio",
+      required: group.required,
+      choices: group.choices
+    });
+    if (mode === "payload") {
+      const value = Object.hasOwn(input, group.name) ? input[group.name] : undefined;
+      if (typeof value !== "string") {
+        throw new Error("Dữ liệu không hợp lệ cho trường " + group.label);
+      }
+      for (const radio of group.elements) {
+        radio.checked = false;
+      }
+      if (value !== "") {
+        const chosen = group.elements.find(radio => radio.value === value);
+        if (!chosen) {
+          throw new Error("Dữ liệu không hợp lệ cho trường " + group.label);
+        }
+        chosen.checked = true;
+      }
+      if (group.elements.some(radio => !radio.checkValidity())) {
+        throw new Error("Dữ liệu không hợp lệ cho trường " + group.label);
+      }
+    }
+  }
+
+  if (!fields.length || fields.length > 20 || keys.size > 48) {
+    throw new Error("Biểu mẫu cần có từ 1 đến 20 trường nhập liệu.");
   }
   fields.sort((left, right) => left.name < right.name ? -1 : left.name > right.name ? 1 : 0);
   if (mode === "inspect") {
-    return { action: action.href, fields, existing_confirmation: confirmed() };
+    return { action: action.href, form_id: formId, fields, existing_confirmation: confirmed() };
   }
   return [...new FormData(form)].map(([name, value]) => ({
     name, label: labels.get(name) || name, value: value.replace(/\r\n?|\n/g, "\r\n"), hidden: technical.has(name)

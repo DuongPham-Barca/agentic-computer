@@ -7,16 +7,16 @@ license.workspace = true
 [dependencies]
 agentic-browser-cdp.workspace = true
 agentic-core.workspace = true
+agentic-engine.workspace = true
 agentic-planner.workspace = true
 agentic-service-fixture.workspace = true
 axum.workspace = true
 clap = { version = "4", features = ["derive"] }
 serde.workspace = true
 serde_json.workspace = true
-sha2 = "0.10"
-tempfile = "3"
 tokio.workspace = true
 url.workspace = true
 
 [dev-dependencies]
+tempfile = "3"
 tokio = { workspace = true, features = ["io-util", "process"] }

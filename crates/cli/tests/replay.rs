@@ -412,7 +412,8 @@ fn replay_command(url: &str, workflow: &Path, params: &Path, audit: &Path) -> Co
         .arg("--params")
         .arg(params)
         .arg("--audit")
-        .arg(audit);
+        .arg(audit)
+        .env("AGENTIC_JOURNAL_DIR", audit.with_extension("journal"));
     command
 }
 

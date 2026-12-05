@@ -1,24 +1,14 @@
-use std::{
-    env::{self, VarError},
-    error::Error,
-    fs,
-    io::{self, Write},
-    path::{Path, PathBuf},
-};
+use std::{error::Error, path::PathBuf};
 
 use agentic_browser_cdp::BrowserSession;
 use agentic_core::{
-    DomObservation,
     replay::{ReplayOptions, ReplayReport},
     workflow::BoundWorkflow,
 };
-use agentic_planner::{
-    DEFAULT_BASE_URL, DEFAULT_LOCAL_BASE_URL, DEFAULT_LOCAL_MODEL, DEFAULT_MODEL, LocalPlanner,
-    OpenAiPlanner, Plan, PlanRequest, PlannerError,
-};
+use agentic_engine::audit::{WorkflowOutput, publish_workflow as publish_session_workflow};
+use agentic_planner::{ConfiguredPlanner, LlmPlanner, Plan, PlanResponse, ProviderKind};
 use clap::{Args, ValueEnum};
 use serde_json::json;
-use tempfile::NamedTempFile;
 
 use crate::{
     BrowserArgs,
@@ -52,7 +42,7 @@ pub(crate) struct PlanArgs {
 }
 
 pub(crate) async fn run(args: PlanArgs) -> Result<(), Box<dyn Error>> {
-    let planner = Planner::configured(args.provider)?;
+    let planner = ConfiguredPlanner::from_env(args.provider.into())?;
     let mut output = WorkflowOutput::new(&args.workflow_out, args.audit.as_deref())?;
     let mut run = Run::open(args.audit)?;
     let mut browser = BrowserSession::launch(&args.url, args.browser.into()).await?;
@@ -76,7 +66,7 @@ pub(crate) async fn run(args: PlanArgs) -> Result<(), Box<dyn Error>> {
 async fn plan_and_execute(
     url: &str,
     prompt: &str,
-    planner: &Planner,
+    planner: &ConfiguredPlanner,
     output: &mut WorkflowOutput,
     browser: &mut BrowserSession,
     run: &mut Run,
@@ -103,16 +93,20 @@ async fn plan_and_execute(
 pub(crate) async fn prepare_workflow(
     url: &str,
     prompt: &str,
-    planner: &Planner,
+    planner: &ConfiguredPlanner,
     output: &mut WorkflowOutput,
     browser: &BrowserSession,
     run: &mut Run,
 ) -> Result<BoundWorkflow, Box<dyn Error>> {
     run.event(json!({ "state": "PLANNING" }))?;
     let observation = browser.observe_form(url).await?;
-    let request = planner.prepare(prompt, &observation)?;
+    let request = planner.prepare_service_request(prompt, &observation)?;
     run.model_request()?;
-    let Plan { workflow, values } = request.send().await?;
+    let PlanResponse {
+        data: Plan { workflow, values },
+        usage,
+    } = request.send().await?;
+    run.record_usage(usage)?;
     let bound = workflow.bind(values)?;
     output.stage(&workflow)?;
     Ok(bound)
@@ -125,46 +119,12 @@ pub(crate) enum Provider {
     Local,
 }
 
-pub(crate) enum Planner {
-    OpenAi(OpenAiPlanner),
-    Local(LocalPlanner),
-}
-
-impl Planner {
-    pub(crate) fn configured(provider: Provider) -> Result<Self, Box<dyn Error>> {
+impl From<Provider> for ProviderKind {
+    fn from(provider: Provider) -> Self {
         match provider {
-            Provider::OpenAi => Ok(Self::OpenAi(OpenAiPlanner::new(
-                env::var("OPENAI_API_KEY").map_err(|_| PlannerError::MissingApiKey)?,
-                &configured("OPENAI_BASE_URL", DEFAULT_BASE_URL)?,
-                configured("OPENAI_MODEL", DEFAULT_MODEL)?,
-            )?)),
-            Provider::Local => Ok(Self::Local(configured_local()?)),
+            Provider::OpenAi => Self::OpenAi,
+            Provider::Local => Self::Local,
         }
-    }
-
-    fn prepare(
-        &self,
-        prompt: &str,
-        observation: &DomObservation,
-    ) -> Result<PlanRequest, PlannerError> {
-        match self {
-            Self::OpenAi(planner) => planner.prepare(prompt, observation),
-            Self::Local(planner) => planner.prepare(prompt, observation),
-        }
-    }
-}
-
-pub(crate) fn configured_local() -> Result<LocalPlanner, Box<dyn Error>> {
-    Ok(LocalPlanner::new(
-        &configured("AGENTIC_LLAMA_BASE_URL", DEFAULT_LOCAL_BASE_URL)?,
-        configured("AGENTIC_LLAMA_MODEL", DEFAULT_LOCAL_MODEL)?,
-    )?)
-}
-
-fn configured(name: &str, default: &str) -> Result<String, VarError> {
-    match env::var(name) {
-        Err(VarError::NotPresent) => Ok(default.to_owned()),
-        value => value,
     }
 }
 
@@ -173,69 +133,5 @@ pub(crate) fn publish_workflow(
     report: &ReplayReport,
     run: &mut Run,
 ) -> Result<PathBuf, Box<dyn Error>> {
-    let path = output.publish().map_err(|error| {
-        format!(
-            "Receipt {} verified, but workflow could not be saved: {error}",
-            report.receipt_id
-        )
-    })?;
-    run.event(json!({ "state": "WORKFLOW_SAVED" }))?;
-    Ok(path)
-}
-
-pub(crate) struct WorkflowOutput {
-    path: PathBuf,
-    staged: NamedTempFile,
-}
-
-impl WorkflowOutput {
-    pub(crate) fn new(path: &Path, audit: Option<&Path>) -> io::Result<Self> {
-        let path = normalized_output_path(path)?;
-        if let Some(audit) = audit
-            && normalized_output_path(audit)? == path
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "workflow and audit paths must differ",
-            ));
-        }
-        match fs::symlink_metadata(&path) {
-            Ok(_) => {
-                return Err(io::Error::new(
-                    io::ErrorKind::AlreadyExists,
-                    "workflow file already exists",
-                ));
-            }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
-        }
-        let staged =
-            NamedTempFile::new_in(path.parent().expect("absolute workflow path has a parent"))?;
-        Ok(Self { path, staged })
-    }
-
-    pub(crate) fn stage(&mut self, workflow: &impl serde::Serialize) -> io::Result<()> {
-        serde_json::to_writer_pretty(&mut self.staged, workflow)?;
-        writeln!(self.staged)?;
-        self.staged.as_file().sync_all()
-    }
-
-    fn publish(self) -> io::Result<PathBuf> {
-        self.staged
-            .persist_noclobber(&self.path)
-            .map_err(|error| error.error)?;
-        Ok(self.path)
-    }
-}
-
-fn normalized_output_path(path: &Path) -> io::Result<PathBuf> {
-    let name = path
-        .file_name()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "a file path is required"))?;
-    let parent = path
-        .parent()
-        .filter(|path| !path.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    fs::create_dir_all(parent)?;
-    Ok(fs::canonicalize(parent)?.join(name))
+    publish_session_workflow(output, report, run.inner_mut()).map_err(Into::into)
 }

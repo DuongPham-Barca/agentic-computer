@@ -1,7 +1,5 @@
 mod correction;
 mod external;
-mod journal;
-mod library;
 
 use std::{
     collections::BTreeMap,
@@ -20,7 +18,12 @@ use agentic_core::{
     replay::{ApprovalDecision, ApprovalRequest, ReplayOptions, ReplayReport},
     workflow::Workflow,
 };
-use agentic_planner::PlannerError;
+use agentic_engine::{
+    audit::WorkflowOutput,
+    journal::{DUPLICATE, Journal, Reservation, Submission},
+    library::{SavedWorkflow, WorkflowFile, WorkflowLibrary, WorkflowSummary},
+};
+use agentic_planner::{ConfiguredPlanner, PlannerError, ProviderKind};
 use agentic_service_fixture::Fixture;
 use axum::{
     Json, Router,
@@ -46,7 +49,7 @@ use tokio::{
 
 use crate::{
     BrowserArgs,
-    plan::{Planner, Provider, WorkflowOutput, prepare_workflow, publish_workflow},
+    plan::{prepare_workflow, publish_workflow},
     run::{Run, cancellation},
 };
 
@@ -55,11 +58,7 @@ type ApiError = (StatusCode, String);
 
 type RunResult = Result<(ReplayReport, Option<WorkflowFile>), String>;
 
-use self::{
-    external::ExternalTask,
-    journal::{DUPLICATE, Journal, Reservation},
-    library::{SavedWorkflow, WorkflowFile},
-};
+use self::external::ExternalTask;
 
 #[derive(Args)]
 pub(crate) struct WebArgs {
@@ -76,8 +75,8 @@ pub(crate) struct WebArgs {
 }
 
 pub(crate) async fn serve(args: WebArgs) -> Result<(), Box<dyn Error>> {
-    let workflows = library::load(std::path::Path::new(".agentic/web/workflows"))?;
-    let journal = Journal::open(PathBuf::from(".agentic/web/pending-submissions"))?;
+    let workflows = WorkflowLibrary::default_workspace().load()?;
+    let journal = Journal::open_default()?;
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, args.port)).await?;
     let address = listener.local_addr()?;
     let fixture = Fixture::bind().await?;
@@ -322,8 +321,8 @@ struct Snapshot<'a> {
     local_form_port: Option<u16>,
     current: &'a Option<RunView>,
     workflow: Option<&'a SavedWorkflow>,
-    workflows: Vec<library::WorkflowSummary<'a>>,
-    unresolved: Vec<journal::Submission>,
+    workflows: Vec<WorkflowSummary<'a>>,
+    unresolved: Vec<Submission>,
     last_replay: &'a Option<ReplayReport>,
 }
 
@@ -700,8 +699,8 @@ async fn execute_task(
 ) -> RunResult {
     let (workflow, output) = match task {
         Task::Plan(prompt) => {
-            let planner =
-                Planner::configured(Provider::Local).map_err(|error| error.to_string())?;
+            let planner = ConfiguredPlanner::from_env(ProviderKind::Local)
+                .map_err(|error| error.to_string())?;
             let path =
                 PathBuf::from(".agentic/web/workflows").join(format!("{}.workflow.json", run.id()));
             let mut output = WorkflowOutput::new(&path, None).map_err(|error| error.to_string())?;

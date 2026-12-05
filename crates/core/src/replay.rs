@@ -127,6 +127,9 @@ pub struct ReplayReport {
     pub model_calls: u8,
     pub llm_calls: u8,
     pub vision_calls: u8,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub duration_ms: u64,
 }
 
 #[derive(Debug, Error)]
@@ -207,6 +210,7 @@ where
     B: ReplayBrowser,
     A: Future<Output = io::Result<ApprovalDecision>>,
 {
+    let started = Instant::now();
     let workflow = workflow.into();
     let mut submission_started = false;
     let mut run = ReplayRun {
@@ -220,6 +224,7 @@ where
         () = cancel => Err(ReplayError::Cancelled),
         result = run.execute(&workflow, &mut approve) => result,
     };
+    let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     match result {
         Ok(receipt) => {
             emit(ReplayEvent::Completed {
@@ -233,6 +238,9 @@ where
                 model_calls: 0,
                 llm_calls: 0,
                 vision_calls: 0,
+                input_tokens: 0,
+                output_tokens: 0,
+                duration_ms,
             })
         }
         Err(error) => {

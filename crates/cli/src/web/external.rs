@@ -1,18 +1,16 @@
 use std::{collections::BTreeMap, fs, path::PathBuf};
 
-use agentic_browser_cdp::web_form::{WebFormSession, confirmation_text, form_url};
+use agentic_browser_cdp::web_form::{WebFormSession, WebFormTarget, confirmation_text, form_url};
 use agentic_core::{
     replay::{ReplayError, ReplayOptions},
-    web_form::WebWorkflow,
+    web_form::{ConfirmationMode, WebWorkflow},
 };
-use agentic_planner::PlannerError;
+use agentic_engine::audit::WorkflowOutput;
+use agentic_planner::{ConfiguredPlanner, LlmPlanner, PlanResponse, PlannerError, ProviderKind};
 use url::Url;
 
 use super::{Dashboard, RunResult, WorkflowFile, correction::Correction};
-use crate::{
-    plan::{WorkflowOutput, configured_local, publish_workflow},
-    run::Run,
-};
+use crate::{plan::publish_workflow, run::Run};
 
 pub(super) enum ExternalTask {
     Plan {
@@ -53,10 +51,19 @@ pub(super) async fn execute(
         .next()
         .ok_or("Thiếu mã lượt chạy.")?
         .to_owned();
+    let target = replay
+        .as_ref()
+        .map(|(workflow, _)| WebFormTarget {
+            action: Some(workflow.action.clone()),
+            form_id: workflow.form_id.clone(),
+            confirmation_mode: workflow.confirmation_mode,
+        })
+        .unwrap_or_default();
     let open_form = || {
-        WebFormSession::open(
+        WebFormSession::open_with_target(
             url.clone(),
             success_text.clone(),
+            target.clone(),
             timestamp.clone(),
             dash.0.browser.clone(),
         )
@@ -74,7 +81,9 @@ pub(super) async fn execute(
                     schema_version: 2,
                     url: url.to_string(),
                     action: initial_form.action().to_owned(),
+                    form_id: initial_form.form_id().map(str::to_owned),
                     success_text: success_text.clone(),
+                    confirmation_mode: ConfirmationMode::Exact,
                     fields: initial_form.fields().to_vec(),
                 };
                 let values = match plan(dash, run, &prompt, &workflow).await {
@@ -164,19 +173,21 @@ async fn plan(
 ) -> Result<BTreeMap<String, String>, String> {
     run.event(serde_json::json!({"state": "PLANNING"}))
         .map_err(message)?;
-    let planner = configured_local().map_err(message)?;
+    let planner = ConfiguredPlanner::from_env(ProviderKind::Local).map_err(message)?;
     let request = planner
-        .prepare_web(prompt, &workflow.fields)
+        .prepare_web_form(prompt, &workflow.fields)
         .map_err(message)?;
     run.model_request().map_err(message)?;
-    tokio::select! {
-        () = dash.stopping() => Err("CANCELLED: máy chủ demo đang dừng.".to_owned()),
+    let PlanResponse { data, usage } = tokio::select! {
+        () = dash.stopping() => return Err("CANCELLED: máy chủ demo đang dừng.".to_owned()),
         result = request.send() => result.map_err(|error| match error {
             PlannerError::Unsupported => "Qwen chưa tìm được đủ dữ liệu cho các trường bắt buộc. Hãy ghi rõ tên trường và giá trị trong yêu cầu.".to_owned(),
             PlannerError::Transport => "Không kết nối được Qwen local. Hãy kiểm tra llama.cpp trong WSL.".to_owned(),
             other => message(other),
-        }),
-    }
+        })?,
+    };
+    run.record_usage(usage).map_err(message)?;
+    Ok(data)
 }
 
 fn message(error: impl std::fmt::Display) -> String {
